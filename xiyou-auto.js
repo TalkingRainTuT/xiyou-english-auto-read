@@ -14,6 +14,7 @@
  *   word  单词    readingLoudlyV2  egStartRecord()  list[listIndex].enPronunciation           nextList()
  *   sentence  句   accentDetail     startRecord()     process.infoData.audioURL               goNext()
  *   text  课文    read             egStartRecord()   textParagraphList[curIndex].audioUrl      handleNext()
+ *   follow 逐句跟读 followV2        egStartRecord()   TTS(本句 originalText)                  nextFlow()/submit()
  *   -----------------------------------------------------------------------
  *
  * Because it re-detects the component on every iteration (rather than assuming one type),
@@ -208,6 +209,17 @@ async function detect() {
         text:String(dod.showTxt||dotm.refText||'').slice(0,80),audioUrl:dod.audioURL||'',recording:rec(d),windowSec:d.totalTime||dod.timeCount||0};}
     var r=find('read');
     if(r){var cp=r.currentParagraph||{},pl=r.textParagraphList||[];var url=cp.audioUrl||(pl[0]&&pl[0].audioUrl)||'';var win=Math.ceil((cp.sectionEndTime||0)-(cp.sectionBeginTime||0));if(!win||win<10)win=(r.duration||30);return {type:'text',found:true,index:r.curIndex,total:pl.length,text:(cp.originalText||'').slice(0,60),audioUrl:url,recording:rec(r),windowSec:win};}
+    // 课文听读(新)·逐句跟读 (followV2): each sentence is an independent record window driven by
+    // egStartRecord(curLibItem, index) (coreType en.sent.score, window=1.5×duration). Results land in
+    // libList[i].ext asynchronously; submit unlocks (submitDisable=false) only when EVERY sentence has ext.
+    // Progress persists in localStorage (restoreProgress), so resume works automatically.
+    var fv=find('followV2');
+    if(fv){var fl=fv.libList||[],fi=fv.btnShowIndex||0,fext=0;for(var fz=0;fz<fl.length;fz++){if(fl[fz]&&fl[fz].ext)fext++;}
+      var fcur=fl[fi]||{};
+      return {type:'follow',found:true,index:fi,total:fl.length,doneCount:fext,text:(fcur.originalText||'').slice(0,60),recording:rec(fv),windowSec:Math.ceil(1.5*(fcur.duration||5))};}
+    // 课文听读(新)菜单页 (originalTextV2): intermediate practice-type menu — auto-click 去完成 to enter followV2.
+    var ot2=find('originalTextV2');
+    if(ot2){return {type:'follow-prep',found:true,recording:false};}
     var ch=find('chooseTranslateV2');
     if(ch){var it=ch.list[ch.listIndex]||{};var ct=it.chooseTitleType||{};var ot=ct.optionsTypeList||[];var ci=-1;for(var oi=0;oi<ot.length;oi++){if(ot[oi].answer){ci=oi;break;}}return {type:'choice',found:true,index:ch.listIndex,total:(ch.list||[]).length,text:it.name||'',answerIndex:ci,optionCount:ot.length,recording:false};}
     // 作业二 趣味配音 (DubbingIndex): the student dubs a video line by line; the lines are the
@@ -252,6 +264,9 @@ async function startRecord() {
         // paperDetail (homework-4): the record step (processTypeId 4) — the app's readList() may have
         // already started egStartRecord(); start it again only if not already recording.
         var d=find('paperDetail'); if(d){ if(!d.egRecordState && d.process && d.process.processTypeId===4 && typeof d.egStartRecord==='function'){ d.egStartRecord(d.process, d.process.infoData.timeCount||10); } return 'details'; }
+        // followV2 (逐句跟读): egStartRecord(curLibItem, index) — the index is the sentence position used
+        // by the result callback to store libList[index].ext. Start only when not already recording.
+        var fv=find('followV2'); if(fv){ if(!fv.egRecordState && typeof fv.egStartRecord==='function'){ fv.egStartRecord(fv.libList[fv.btnShowIndex||0], fv.btnShowIndex||0); } return 'follow'; }
         var r=find('read'); if(r){r.egStartRecord();return 'text';}
         return null;
       })()`);
@@ -273,6 +288,7 @@ async function recording() {
     var w=find('readingLoudlyV2'); if(w)return !!w.egRecordState;
     var s=find('accentDetail'); if(s)return !!s.egRecordState;
     var d=find('paperDetail'); if(d)return !!d.egRecordState;
+    var fv=find('followV2'); if(fv)return !!fv.egRecordState;
     var r=find('read'); if(r)return !!r.egRecordState;
     return false;
   })()`);
@@ -319,6 +335,9 @@ async function advance() {
     }
     var r=find('read'); if(r){if(typeof r.handleNext==='function'){r.handleNext();return 'text';}}
     var ch=find('chooseTranslateV2'); if(ch){if(typeof ch.nextList==='function'){ch.nextList();return 'choice';}}
+    // followV2 (逐句跟读): nextFlow() 仅在未到最后一句时推进 btnShowIndex；最后一句返回不动(由 submit 收尾)。
+    var fv=find('followV2');
+    if(fv){ if(typeof fv.nextFlow==='function'){ fv.nextFlow(); return 'follow'; } return 'follow-stuck'; }
     // 趣味配音 (DubbingIndex): advance to the next sentence, and rewind the video to that segment's start
     // (kept paused) so the app is positioned at the NEXT sentence (avoids the app auto-advancing past it).
     var db=find('DubbingIndex');
@@ -496,6 +515,9 @@ async function stopRecord() {
       }
       var s=find('accentDetail'); if(s&&s.egRecordState){if(typeof s.stop==='function'){s.stop();}else if(typeof s.stopRecord==='function'){s.stopRecord();}return true;}
       var d=find('paperDetail'); if(d&&d.egRecordState){if(typeof d.stop==='function'){d.stop();}else if(d.EngineEvaluat&&typeof d.EngineEvaluat.stopRecord==='function'){d.EngineEvaluat.stopRecord();}return true;}
+      // followV2: stop through the engine (same path the app itself uses) so egResultDone fires and
+      // libList[index].ext gets the score; clearing egRecordState by hand would orphan the upload.
+      var fv=find('followV2'); if(fv&&fv.egRecordState){if(fv.EngineEvaluat&&typeof fv.EngineEvaluat.stopRecord==='function'){fv.EngineEvaluat.stopRecord();return true;}if(typeof fv.stopRecord==='function'){fv.stopRecord();return true;}}
       var r=find('read'); if(r&&r.egRecordState){
         try{
           if(typeof r.stopRecord==='function') r.stopRecord();
@@ -618,6 +640,7 @@ async function currentFullText(snap) {
     var s=find('accentDetail'); if(s){ var p=s.process||{},i=p.infoData||{},om=p.oralTypeModel||{}; return om.refText||i.showTxt||''; }
     var r=find('read'); if(r){ var cp=r.currentParagraph||{}; return cp.originalText||''; }
     var db=find('DubbingIndex'); if(db){ var a=db._data||{},s2=(a.dubDetail&&a.dubDetail.sentences&&a.dubDetail.sentences[(a.sentenceIndex||0)]); return s2?(s2.originalText||''):''; }
+    var fv=find('followV2'); if(fv){ var fit=(fv.libList||[])[fv.btnShowIndex||0]||{}; return fit.originalText||''; }
     return '';
   })()`);
 }
@@ -635,6 +658,77 @@ async function forceDetailsNext() {
     if (typeof d.nextFlow === 'function') d.nextFlow();
     var after = d.menuIndex + ':' + d.smallIndex + ':' + d.seq;
     return (before !== after);
+  })()`);
+}
+
+// ---- 课文听读(新)·逐句跟读 (followV2) helpers ----
+// 每句独立录音窗：egStartRecord(curLibItem, index) 开录(评分核 en.sent.score, 窗口=1.5×句时长)，
+// 引擎异步回分写入 libList[index].ext；全部句子都有 ext 后 submitDisable=false 才能提交。
+// 进度存 localStorage(restoreProgress)，重进自动续做。
+// Snapshot of followV2 state used to gate re-records and detect score round-trip completion.
+async function followState() {
+  return evaluate(`(function(){
+    function find(n){var c=null;document.querySelectorAll('*').forEach(function(el){if(!c&&el.__vue__&&el.__vue__.$options.name===n)c=el.__vue__;});return c;}
+    var fv=find('followV2'); if(!fv) return {found:false};
+    var fl=fv.libList||[], i=fv.btnShowIndex||0, it=fl[i]||{}, done=0;
+    for(var k=0;k<fl.length;k++){ if(fl[k]&&fl[k].ext) done++; }
+    return {found:true,index:i,total:fl.length,doneCount:done,recording:!!fv.egRecordState,
+      curScored:!!it.ext,submitDisable:!!fv.submitDisable};
+  })()`);
+}
+// Current sentence's full text (originalText keeps <b> tags etc.; synthAnswer strips them via sanitizeForTts).
+async function followText() {
+  return evaluate(`(function(){
+    function find(n){var c=null;document.querySelectorAll('*').forEach(function(el){if(!c&&el.__vue__&&el.__vue__.$options.name===n)c=el.__vue__;});return c;}
+    var fv=find('followV2'); if(!fv) return '';
+    var it=(fv.libList||[])[fv.btnShowIndex||0]||{};
+    return it.originalText||'';
+  })()`);
+}
+// Submit once EVERY sentence has a score (submit() re-checks submitDisable itself; safe to call).
+async function submitFollow() {
+  return evaluate(`(function(){
+    function find(n){var c=null;document.querySelectorAll('*').forEach(function(el){if(!c&&el.__vue__&&el.__vue__.$options.name===n)c=el.__vue__;});return c;}
+    var fv=find('followV2'); if(!fv) return false;
+    var fl=fv.libList||[];
+    if(!fl.length) return false;
+    for(var i=0;i<fl.length;i++){ if(!fl[i]||!fl[i].ext) return false; }   // still missing scores -> not submit-ready
+    if(typeof fv.submit!=='function'||fv.submitDisable) return false;
+    fv.submit();
+    return true;
+  })()`);
+}
+// originalTextV2 (课文听读菜单页): report the practice-type buttons (name+done state) so the loop can
+// skip finished items, and provide click-进入 / goBack actions.
+async function followPrepInfo() {
+  return evaluate(`(function(){
+    function find(n){var c=null;document.querySelectorAll('*').forEach(function(el){if(!c&&el.__vue__&&el.__vue__.$options.name===n)c=el.__vue__;});return c;}
+    var o=find('originalTextV2'); if(!o) return null;
+    var tl=o.typeList||[];
+    var items=[];
+    for(var i=0;i<tl.length;i++){
+      var t=tl[i]||{};
+      items.push({name:t.practiceTypeName||('type'+t.practiceType), type:t.practiceType,
+        done:!!(t.score!=null&&t.scoreRate!=null&&t.scoreRate>0)});
+    }
+    var hw=o.homeworkItem||{};
+    return {homeWorkId:o.homeWorkId||hw.id||'', items:items};
+  })()`);
+}
+async function followPrepStart() {
+  return evaluate(`(function(){
+    function leaf(t){return [...document.querySelectorAll('*')].filter(function(e){return e.children.length===0 && (e.innerText||'').trim()===t;});}
+    var b=leaf('去完成');
+    if(b.length){ b[0].click(); return true; }
+    return false;
+  })()`);
+}
+async function followPrepBack() {
+  return evaluate(`(function(){
+    function find(n){var c=null;document.querySelectorAll('*').forEach(function(el){if(!c&&el.__vue__&&el.__vue__.$options.name===n)c=el.__vue__;});return c;}
+    var o=find('originalTextV2'); if(!o) return false;
+    if(typeof o.goBack==='function'){ o.goBack(); return true; }
+    return false;
   })()`);
 }
 
@@ -864,6 +958,74 @@ async function processItem() {
     return { ok: true };
   }
 
+  // 课文听读(新)菜单页 (originalTextV2): auto-click 「去完成」 to enter the followV2 practice screen.
+  // If every practice type on this homework already has a score (scoreRate>0), return not-ok so the
+  // main loop treats this item as complete instead of looping on the menu forever.
+  if (snap.type === 'follow-prep') {
+    const info = await followPrepInfo();
+    const items = (info && info.items) || [];
+    const allDone = items.length > 0 && items.every(it => it.done);
+    if (allDone) {
+      console.log('   [follow-prep] 全部练习类型已有成绩 -> 该项完成，返回上一级。');
+      await followPrepBack();
+      await wait(1500);
+      return { ok: false, reason: 'follow-prep all-done' };
+    }
+    const clicked = await followPrepStart();
+    console.log('   [follow-prep] ' + (clicked ? 'clicked 去完成 -> entering 逐句跟读.' : '去完成 button not found.'));
+    await wait(1500);
+    return { ok: true };
+  }
+
+  // 课文听读(新)·逐句跟读 (followV2): 每句独立录音窗(1.5×句时长)，结果异步写入 libList[i].ext。
+  // 做法与单词/句子朗读一致：预合成当前句 TTS → 开录立即回放 → 回放完停录 → 等引擎回分(ext 写入)
+  // → 推进下一句；全部句子都有分数后自动 submit()。进度存 localStorage，重进自动续做。
+  if (snap.type === 'follow') {
+    const st0 = await followState();
+    if (!st0.found) return { ok: false, reason: 'followV2 gone' };
+    // 全部句子已有分数 -> 直接提交(重进恢复场景；submit() 内部还会校验 submitDisable)。
+    if (st0.doneCount >= st0.total && st0.total > 0) {
+      const sub = await submitFollow();
+      console.log('   [follow] all ' + st0.total + ' sentences scored; submit -> ' + (sub ? 'triggered.' : 'failed.'));
+      followCurId = '';
+      await wait(2500);
+      return { ok: true };
+    }
+    // 当前句已评分但句序未推进(app 在等操作)：nextFlow 推进；若已到最后一句则等提交。
+    if (st0.curScored && st0.index === (st0.total - 1)) {
+      console.log('   [follow] last sentence scored; waiting for submit readiness.');
+      await wait(1500);
+      return { ok: true };
+    }
+    if (st0.curScored) { await advance(); await wait(800); return { ok: true }; }
+    // 预合成当前句 TTS(含 <b> 等标签，由 sanitizeForTts 清洗)。
+    const line = (await followText()) || snap.text;
+    const cleaned = sanitizeForTts(line);
+    console.log('   [follow] #' + (snap.index + 1) + '/' + snap.total + ' (已完成 ' + (st0.doneCount || 0) + ') 句长=' + (line ? line.length : 0) + ' 文本="' + (line || '').slice(0, 60) + '"');
+    if (line && line !== cleaned) console.log('   [follow]   清洗后="' + cleaned.slice(0, 60) + '"');
+    const awav = line ? await synthAnswer(line) : null;
+    if (!awav) { console.log('   !! [follow] 本句 TTS 生成失败(文本含特殊字符或语音引擎报错).'); return { ok: false, reason: 'follow tts failed' }; }
+    // 开录并立即回放 TTS。只放一遍：评分按整句发音比对，连放两遍会被截断/判不清晰。
+    await startRecord();
+    await wait(150);
+    await playAudio(awav);
+    console.log('   [follow] replayed TTS (' + fs.statSync(awav).size + 'B).');
+    // 回放完稍等尾音到达麦克风后停录 -> 引擎上传回分(异步)。等到 egRecordState 清除+ext 写入或窗口超时。
+    await wait(400);
+    await stopRecord();
+    const deadline = Date.now() + 20000;
+    let scored = false;
+    while (Date.now() < deadline) {
+      await wait(1000);
+      const st = await followState();
+      if (!st.found) { scored = true; break; }                     // submitted & navigated away
+      if (!st.recording && st.doneCount > (st0.doneCount || 0)) { scored = true; break; }
+      if (!st.recording && (st.index !== st0.index || st.total !== st0.total)) { scored = true; break; }
+    }
+    console.log('   [follow] sentence ' + (scored ? 'scored.' : 'score pending (will retry).'));
+    return { ok: true };
+  }
+
   // Homework-4 (paperDetail) multi-step flow. Only the record step (processTypeId 4) captures audio;
   // other steps (0/1/2/3/5/9 = 录音提示/播放/等待/视频) just need to be advanced through via goNext().
   if (snap.type === 'details') {
@@ -1013,8 +1175,11 @@ async function main() {
       }
       // Let paperDetail record steps (sub===4) through even though they auto-start recording:
       // processItem() forces them (replay + stop). Other recording states just wait.
-      if (snap.recording && !(snap.type === 'details' && snap.sub === 4)) { console.log('currently recording; waiting...'); await wait(1500); continue; }
-      const key = snap.type + ':' + snap.index;
+      if (snap.recording && !(snap.type === 'details' && snap.sub === 4) && !(snap.type === 'follow' && snap.doneCount < snap.total)) { console.log('currently recording; waiting...'); await wait(1500); continue; }
+      // follow(followV2) uses doneCount as its progress key: if the score count didn't move for 3
+      // rounds while NOT recording, the sentence likely needs the app's own score round-trip —
+      // wait longer instead of re-recording over it (which would overwrite the pending score).
+      const key = snap.type + ':' + (snap.type === 'follow' ? snap.doneCount : snap.index);
       if (lastKey === key) { worstSame++; } else { worstSame = 0; lastKey = key; }
       if (worstSame >= 3) { console.log('no progress for 3 rounds (idx=' + snap.index + '); stopping to avoid a loop.'); break; }
       const r = await processItem();
@@ -1025,11 +1190,14 @@ async function main() {
       // If the component is already gone (submitted/navigated), advance() is a safe no-op.
       // 趣味配音准备页: processItem 已在第0句停好，这里不要再 advance()——否则 nextSentence() 会把 app
       // 推到第1句(造成"先跳到第二句再返回第一句")。其它题型正常推进。
-      const adv = snap.type === 'dub-prep' ? null : await advance();
+      const adv = snap.type === 'dub-prep' || snap.type === 'follow-prep' ? null : await advance();
       // 趣味配音：录完一句后推进；若句序不再前进(已到最后一句)则触发提交，保证能自动提交并返回作业详情。
       if (snap.type === 'dub') {
         await dubAdvanceOrSubmit(snap.index, adv);
       }
+      // followV2: 录完一句后推进下一句(由 processItem 内的 st0.curScored 分支或本循环 nextFlow 完成)，
+      // 全部句子有分数后 submit()。提交后 app 弹回 originalTextV2 菜单页，主循环的下轮 follow-prep
+      // 分支检测 allDone 自动返回上一级，不会重做。
       // accentDetail: goNext may be a no-op while the engine's async callback hasn't cleared
       // egRecordState/spinning yet. Wait and retry until the sentence index actually moves.
       if (snap.type === 'sentence' && adv === 'sentence-pending') {
@@ -1119,7 +1287,7 @@ async function main() {
             }
             await wait(1200); continue;
           }
-          if (snap.recording && !(snap.type === 'details' && snap.sub === 4)) {
+          if (snap.recording && !(snap.type === 'details' && snap.sub === 4) && !(snap.type === 'follow' && snap.doneCount < snap.total)) {
             stuckRec++;
             if (stuckRec >= 30) {   // ~45s of "recording" with no progress -> force-stop once
               console.log('   [watch] recording stuck; force-stopping...');
@@ -1133,8 +1301,8 @@ async function main() {
           if (snap.type === 'word' || snap.type === 'text') readDone = true;   // reading done -> next time on unitWordListV2 open choice
           await processItem();
           // 趣味配音准备页: processItem 已在第0句停好，这里不要再 advance()——否则 nextSentence() 会把 app
-          // 推到第1句(造成"先跳到第二句再返回第一句")。其它题型正常推进。
-          const adv = snap.type === 'dub-prep' ? null : await advance();
+          // 推到第1句(造成"先跳到第二句再返回第一句")。其它题型正常推进。逐句跟读菜单页同理。
+          const adv = (snap.type === 'dub-prep' || snap.type === 'follow-prep') ? null : await advance();
           // 趣味配音：录完一句后推进；若句序不再前进(已到最后一句)则触发提交，保证能自动提交并返回作业详情。
           if (snap.type === 'dub') {
             await dubAdvanceOrSubmit(snap.index, adv);
